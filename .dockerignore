@@ -1,0 +1,9 @@
+*
+!go.mod
+!go.sum
+!adapter/
+!adapter/**
+!cmd/
+!cmd/worker/
+!cmd/worker/**
+**/*_test.go

@@ -1,0 +1,10 @@
+# Values contain references only; create Secrets outside the chart.
+image: ""
+imagePullSecret: ""
+dbSecret: ""
+clusterId: ""
+namespaces: []
+kubeURL: "https://kubernetes.default.svc"
+resources:
+  requests: {cpu: 100m, memory: 64Mi}
+  limits: {cpu: "1", memory: 256Mi}

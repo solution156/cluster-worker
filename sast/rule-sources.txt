@@ -1,0 +1,15 @@
+# Nguồn rule Opengrep bên ngoài, scripts/opengrep_scan.py đọc file này.
+# Mỗi dòng: <tên> <git URL> <ref: commit SHA (khuyên dùng), tag hoặc nhánh> <thư mục rule>...
+# - Ghim theo commit SHA để kết quả quét lặp lại được, muốn cập nhật thì đổi SHA qua MR.
+# - Thư mục rule là đường dẫn trong repo đó; "." = cả repo. Chỉ nạp file YAML có khóa "rules",
+#   bỏ qua thư mục test/fixture. Rule lỗi cú pháp bị bỏ riêng từng file (có cảnh báo), không làm hỏng job.
+# - Repo trên GitLab nội bộ dùng được luôn (job có xác thực git cho host này), nên có thể mirror
+#   các repo dưới đây vào nội bộ rồi đổi URL nếu proxy không cho ra GitHub/GitLab.com.
+# - Rule tự viết cho dự án đích: đặt trong sast/rules/ (luôn được nạp, không cần khai báo ở đây).
+
+# Bộ rule cộng đồng chính thức của Opengrep: các ngôn ngữ được hỗ trợ (Go, Rust, Vue/TS, Dockerfile, YAML, shell)
+opengrep-rules  https://rules-mirror.example.invalid/replace-me/opengrep-rules.git                   f1d2b562b414783763fd02a6ed2736eaed622efa  go rust javascript typescript dockerfile yaml bash
+# Rule SAST của GitLab (bản MIT/LGPL) do Qodana tuyển chọn
+qodana-sast     https://rules-mirror.example.invalid/replace-me/opengrep-sast-rules.git                bbf0bcd00d9db0c9dbbd40d40fab69dfc1518a24  go javascript
+# Rule tùy biến của nhóm devsecops_yarix-group
+yarix-custom    https://rules-mirror.example.invalid/replace-me/opengrep-custom-rules.git  85ee71a6430ab0949aa0ffe6e36ac3e0501488bf  rules

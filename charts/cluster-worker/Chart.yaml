@@ -1,0 +1,6 @@
+apiVersion: v2
+name: cluster-worker
+version: 0.1.1-dbaas.1
+appVersion: "0.1.0"
+description: DBaaS cluster worker for namespace-scoped tenant provisioning
+type: application

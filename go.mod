@@ -2,7 +2,7 @@ module dbaas.local/cluster-worker
 
 go 1.26.0
 
-require github.com/solution156/dbaas-control-plane v0.0.0-20261206042851-96760e2391ea
+require github.com/solution156/dbaas-control-plane v0.0.0-20261209042131-4a062294e1a9
 
 require (
 	github.com/jackc/pgpassfile v1.0.0 // indirect

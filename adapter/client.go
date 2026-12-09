@@ -49,11 +49,12 @@ type resource struct {
 	} `json:"status,omitempty"`
 }
 
-// Ensure never patches an object found under a deterministic name. A lost POST
-// response can be retried, but a previously observed resource that disappears
-// is not automatically replaced. Product readiness here means operator-ready.
+// Ensure never patches an object found under a deterministic name. RECONCILE
+// is always GET-only, including when a blocked CREATE has no recorded UID.
+// A missing object is never recreated by RECONCILE. Product readiness here
+// means operator-ready, not SQL readiness.
 func (c Client) Ensure(ctx context.Context, j core.Job) (core.Observation, error) {
-	if j.Kind != "CREATE" && j.Kind != "RECONCILE" || j.Fence > 120 || j.Kind == "RECONCILE" && j.RemoteUID == "" {
+	if j.Kind != "CREATE" && j.Kind != "RECONCILE" || j.Fence > 120 {
 		return core.Observation{Blocked: true}, nil
 	}
 	base, err := url.Parse(c.BaseURL)
@@ -84,7 +85,14 @@ func (c Client) Ensure(ctx context.Context, j core.Job) (core.Observation, error
 	}
 	switch status {
 	case http.StatusOK:
-		return observe(want, got, j.RemoteUID), nil
+		observation := observe(want, got, j.RemoteUID)
+		// An unknown-UID reconciliation may not anchor identity from an
+		// object that failed any observation check. Record propagates a
+		// nonempty UID to both operation and placement, even when blocked.
+		if j.Kind == "RECONCILE" && j.RemoteUID == "" && observation.Blocked {
+			observation.UID = ""
+		}
+		return observation, nil
 	case http.StatusNotFound:
 		if j.RemoteUID != "" || j.Kind == "RECONCILE" {
 			return core.Observation{Blocked: true}, nil

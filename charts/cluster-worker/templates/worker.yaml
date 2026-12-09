@@ -1,0 +1,93 @@
+{{- $name := .Release.Name -}}
+{{- if gt (len $name) 45 -}}{{- fail "Helm release name must not exceed 45 characters" -}}{{- end -}}
+{{- range .Values.namespaces -}}
+{{- if eq . $.Release.Namespace -}}{{- fail "worker namespace cannot be the control-plane namespace" -}}{{- end -}}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}-worker
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-worker
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}-worker
+    spec:
+      serviceAccountName: {{ $name }}-worker
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      {{- with .Values.imagePullSecret }}
+      imagePullSecrets:
+        - name: {{ . | quote }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: worker
+          image: {{ .Values.image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: ["/worker"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources: {{ .Values.resources | toYaml | nindent 12 }}
+          env:
+            - {name: DBAAS_DSN_FILE, value: /run/db/dsn}
+            - {name: DBAAS_CLUSTER_ID, value: {{ .Values.clusterId | quote }}}
+            - {name: DBAAS_ALLOWED_NAMESPACES, value: {{ join "," .Values.namespaces | quote }}}
+            - {name: DBAAS_KUBE_URL, value: {{ .Values.kubeURL | quote }}}
+            - {name: DBAAS_KUBE_TOKEN_FILE, value: /run/kube/token}
+            - {name: DBAAS_KUBE_CA_FILE, value: /run/kube/ca.crt}
+          volumeMounts:
+            - {name: db, mountPath: /run/db, readOnly: true}
+            - {name: kube, mountPath: /run/kube, readOnly: true}
+      volumes:
+        - name: db
+          secret: {secretName: {{ .Values.dbSecret | quote }}, defaultMode: 0440}
+        - name: kube
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 3600}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]
+{{- range .Values.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-provisioner
+  namespace: {{ . | quote }}
+rules:
+  - apiGroups: [apps.kubeblocks.io]
+    resources: [clusters]
+    verbs: [get, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-provisioner
+  namespace: {{ . | quote }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}-worker
+    namespace: {{ $.Release.Namespace | quote }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $name }}-provisioner}
+{{- end }}

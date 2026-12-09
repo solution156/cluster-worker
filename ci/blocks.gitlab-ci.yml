@@ -1,0 +1,130 @@
+# =============================================================================
+# Đoạn script và job mẫu dùng chung cho .gitlab-ci.yml (tiền tố .ci-). Dùng chung, chạy độc lập.
+# =============================================================================
+
+# Job nói chuyện với Docker daemon và Harbor trực tiếp, không qua proxy
+.ci-no-proxy:
+  - |
+    DOCKER_ADDR="${DOCKER_HOST#tcp://}"
+    DOCKER_ADDR="${DOCKER_ADDR%%:*}"
+    export NO_PROXY="${NO_PROXY},${DOCKER_ADDR},docker,localhost,127.0.0.1"
+    export no_proxy="$NO_PROXY"
+    # Nhiều công cụ đọc biến CHỮ THƯỜNG http_proxy, cần có cả hai kiểu
+    if [ -n "$HTTP_PROXY" ]; then
+      export http_proxy="${http_proxy:-$HTTP_PROXY}"
+      export https_proxy="${https_proxy:-${HTTPS_PROXY:-$HTTP_PROXY}}"
+    fi
+
+# Thông tin đăng nhập registry; docker SDK, cosign tự đọc file này.
+#   HARBOR_REGISTRY (đẩy image) bằng HARBOR_USER/HARBOR_PASSWORD
+#   PULL_REGISTRY (base image trong Dockerfile) bằng PULL_REGISTRY_USER/PASSWORD
+#   nếu đặt; không đặt thì kéo base image không cần đăng nhập
+.ci-harbor-login:
+  - mkdir -p ~/.docker
+  - |
+    auth() { printf '%s:%s' "$1" "$2" | base64 | tr -d '\n'; }
+    AUTHS=$(printf '"%s":{"auth":"%s"}' "$HARBOR_REGISTRY" "$(auth "$HARBOR_USER" "$HARBOR_PASSWORD")")
+    if [ -n "$PULL_REGISTRY_USER" ] && [ "$PULL_REGISTRY" != "$HARBOR_REGISTRY" ]; then
+      AUTHS="$AUTHS,$(printf '"%s":{"auth":"%s"}' "$PULL_REGISTRY" "$(auth "$PULL_REGISTRY_USER" "$PULL_REGISTRY_PASSWORD")")"
+    fi
+    printf '{"auths":{%s}}' "$AUTHS" > ~/.docker/config.json
+
+# Thêm CA từ biến CI/CD HARBOR_CA_CERT (nội dung PEM, hoặc biến kiểu File) vào bộ CA của image công cụ qua
+# SSL_CERT_FILE (công cụ Go và Python đều đọc). Nếu image công cụ thiếu CA của registry, có thể báo
+# lỗi "x509: certificate signed by unknown authority". Không đặt biến thì giữ
+# nguyên bộ CA của image.
+.ci-extra-ca:
+  - |
+    if [ -n "$HARBOR_CA_CERT" ]; then
+      : > /tmp/ca-bundle.crt
+      for f in /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-bundle.crt /etc/pki/tls/certs/ca-bundle.crt; do
+        if [ -f "$f" ]; then cat "$f" >> /tmp/ca-bundle.crt; break; fi
+      done
+      if [ -f "$HARBOR_CA_CERT" ]; then cat "$HARBOR_CA_CERT"; else printf '%s\n' "$HARBOR_CA_CERT"; fi >> /tmp/ca-bundle.crt
+      export SSL_CERT_FILE=/tmp/ca-bundle.crt
+      echo "Thêm CA từ HARBOR_CA_CERT vào bộ CA của image"
+    fi
+
+# Kiểm tra tài khoản có quyền push trước khi tốn thời gian build
+.ci-harbor-check:
+  - python3 scripts/check_harbor_access.py
+
+# Chờ Docker daemon sẵn sàng. Hết giờ thì FAIL kèm chẩn đoán.
+.ci-wait-docker:
+  - |
+    ok=0
+    for i in $(seq 1 60); do
+      if python -c "import docker; docker.from_env().ping()" 2>/dev/null; then ok=1; break; fi
+      sleep 2
+    done
+    if [ "$ok" != 1 ]; then
+      echo "Không kết nối được Docker daemon tại $DOCKER_HOST sau 120 giây."
+      echo "Kiểm tra trên máy runner: docker ps, docker logs docker, và giá trị DOCKER_HOST."
+      exit 1
+    fi
+
+# Job Python dùng Docker SDK với daemon dùng chung và Harbor (build, vá, kiểm thử)
+.ci-docker:
+  image: $PYTHON_IMAGE
+  cache:
+    key: "ci-pip"
+    paths:
+      - .cache/pip
+  before_script:
+    - !reference [.ci-no-proxy]
+    - python -m venv /opt/venv
+    - . /opt/venv/bin/activate
+    - pip install --quiet --upgrade pip
+    - pip install --quiet docker packaging
+    - !reference [.ci-harbor-login]
+    - !reference [.ci-wait-docker]
+  after_script:
+    - rm -f ~/.docker/config.json
+
+# Trivy kéo image thẳng từ Harbor; VEX trong vex/; hàm tóm tắt báo cáo cho log
+.ci-trivy:
+  image:
+    name: $TRIVY_IMAGE
+    entrypoint: [""]
+  timeout: 2h
+  variables:
+    TRIVY_USERNAME: $HARBOR_USER
+    TRIVY_PASSWORD: $HARBOR_PASSWORD
+    TRIVY_NO_PROGRESS: "true"
+    TRIVY_SCANNERS: "vuln"
+    # Kéo image thẳng từ Harbor, không thử docker daemon (request đó đi qua proxy và bị chặn)
+    TRIVY_IMAGE_SRC: "remote"
+    TRIVY_CACHE_DIR: "$CI_PROJECT_DIR/.cache/trivy"
+    TRIVY_SKIP_VERSION_CHECK: "true"
+    TRIVY_DISABLE_VEX_NOTICE: "true"
+  cache:
+    key: "trivy-db"
+    paths:
+      - .cache/trivy
+  before_script:
+    - export NO_PROXY="${NO_PROXY},localhost,127.0.0.1"
+    - export no_proxy="$NO_PROXY"
+    # Tuyên bố VEX (cách viết: vex/README.md)
+    - |
+      VEX_ARGS=""
+      for f in vex/*.openvex.json; do [ -f "$f" ] && VEX_ARGS="$VEX_ARGS --vex $f"; done
+      [ -z "$VEX_ARGS" ] || echo "VEX:$VEX_ARGS"
+    # Tóm tắt một báo cáo Trivy JSON: số CRITICAL/HIGH, rồi các CRITICAL và lỗ hổng có bản vá (tối đa $2 dòng,
+    # mặc định 40). Không in bảng của Trivy: log job GitLab giới hạn 4 MB.
+    - |
+      trivy_summary() {
+        trivy convert --quiet --format template --template "@$CI_PROJECT_DIR/scripts/trivy-vulns.tpl" "$1" \
+          | { grep -v '^$' || true; } | sort -u | sort -t "$(printf '\t')" -k1,1 > /tmp/vulns.txt
+        awk -F '\t' -v max="${2:-40}" '
+          { n[$1]++; if ($5 != "-") fix++ }
+          $1 == "CRITICAL" || $5 != "-" {
+            if (shown < max) line[shown++] = sprintf("  %-8s %-20s %-30s %s -> %s", $1, $2, $3, $4, $5); else more++
+          }
+          END {
+            printf "CRITICAL=%d HIGH=%d", n["CRITICAL"], n["HIGH"]
+            if (n["MEDIUM"] || n["LOW"]) printf " MEDIUM=%d LOW=%d", n["MEDIUM"], n["LOW"]
+            printf " (có bản vá: %d)\n", fix
+            for (i = 0; i < shown; i++) print line[i]
+            if (more) printf "  ... và %d dòng nữa\n", more
+          }' /tmp/vulns.txt
+      }

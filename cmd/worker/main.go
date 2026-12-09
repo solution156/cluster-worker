@@ -31,6 +31,10 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer closeDB()
+	scope, err := newNamespaceScope(os.Getenv("DBAAS_ALLOWED_NAMESPACES"))
+	if err != nil {
+		return err
+	}
 	cluster, endpoint := os.Getenv("DBAAS_CLUSTER_ID"), os.Getenv("DBAAS_KUBE_URL")
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" || !core.ValidID(cluster) {
@@ -64,7 +68,7 @@ func run(ctx context.Context) error {
 			continue
 		}
 		apply, finish := context.WithTimeout(ctx, 25*time.Second)
-		obs, err := runtime.Ensure(apply, job)
+		obs, err := ensureScoped(apply, scope, runtime, job)
 		finish()
 		if ctx.Err() != nil {
 			break
